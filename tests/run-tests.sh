@@ -57,6 +57,7 @@ expect 2 "subdirectory of /dev"            -- write "$IMAGE" /dev/disk/by-uuid/x
 expect 2 "a partition, not a disk"         -- write "$IMAGE" /dev/sda1
 expect 2 "device-mapper node"              -- write "$IMAGE" /dev/dm-0
 expect 2 "loop device"                     -- write "$IMAGE" /dev/loop0
+expect 2 "loop device, even with --verify"  -- write "$IMAGE" /dev/loop0 --verify
 expect 2 "character device"                -- write "$IMAGE" /dev/null
 expect 2 "nonexistent but plausible name"  -- write "$IMAGE" /dev/sdzz
 expect 2 "missing image"                   -- write "$WORKDIR/absent.img" /dev/sdb
@@ -64,6 +65,30 @@ expect 2 "image is a directory"            -- write "$WORKDIR" /dev/sdb
 expect 2 "image the caller cannot read"    -- write /etc/shadow /dev/sdb
 expect 2 "label with shell metacharacters" -- format /dev/sdz fat32 mbr '$(id)'
 expect 2 "label with a quote"              -- format /dev/sdz fat32 mbr "a'b"
+
+echo
+echo "Loop devices are opt-in, and never when mounted:"
+# --allow-loop-device exists so the write path can be tested against a
+# file-backed device. It must not become a way around the whole-disk rule,
+# and it must not unmount the snap mounts that occupy loop devices on a
+# typical desktop.
+mounted_loop=""
+for candidate in /dev/loop*; do
+    [ -b "$candidate" ] || continue
+    if findmnt -no TARGET "$candidate" >/dev/null 2>&1; then
+        mounted_loop="$candidate"
+        break
+    fi
+done
+
+if [ -n "$mounted_loop" ]; then
+    expect 2 "mounted loop refused with the flag"  -- --allow-loop-device check "$mounted_loop"
+    expect 2 "mounted loop refused without it"     -- check "$mounted_loop"
+else
+    echo "  skip  no mounted loop device on this machine"
+fi
+expect 2 "loop partition still refused"            -- --allow-loop-device check /dev/loop0p1
+expect 1 "the flag alone is not a command"         -- --allow-loop-device
 
 echo
 echo "The disk carrying this system must be refused:"

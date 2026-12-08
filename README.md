@@ -135,6 +135,11 @@ inspection work fine from a build tree.
 These exercise the helper's refusal logic as a normal user. Nothing is written
 to any device: every case is rejected during validation.
 
+If you are about to run this on a machine whose disks matter to you, read
+[TESTING.md](TESTING.md) first. It walks through checking the safety logic
+against your real disks read-only, and exercising the full write and verify
+path against a file-backed loop device before letting it near hardware.
+
 ## Usage
 
 ### Starting the Application
