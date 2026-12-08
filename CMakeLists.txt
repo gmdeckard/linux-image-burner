@@ -15,6 +15,14 @@ set(HELPER_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/libexec/linux-image-burner"
     CACHE STRING "Directory for the privileged helper")
 set(HELPER_PATH "${HELPER_INSTALL_DIR}/burner-helper")
 
+# polkit only reads actions from a fixed set of directories. polkit 0.120 and
+# newer also scan /usr/local/share, but 0.105 -- still shipping on several
+# distributions -- reads only /usr/share, so that is the default even for a
+# /usr/local install. Absolute, and therefore independent of the prefix;
+# DESTDIR still applies, so packaging is unaffected.
+set(POLKIT_ACTIONS_DIR "/usr/share/polkit-1/actions"
+    CACHE STRING "Directory polkit reads action definitions from")
+
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Widgets)
 
 set(CMAKE_AUTOMOC ON)
@@ -123,7 +131,7 @@ install(TARGETS burner-helper RUNTIME DESTINATION ${HELPER_INSTALL_DIR}
                     GROUP_READ GROUP_EXECUTE
                     WORLD_READ WORLD_EXECUTE)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.linuxburner.image-burner.policy
-        DESTINATION share/polkit-1/actions)
+        DESTINATION ${POLKIT_ACTIONS_DIR})
 install(FILES linux-image-burner.desktop DESTINATION share/applications)
 
 set(CPACK_PACKAGE_NAME "linux-image-burner")

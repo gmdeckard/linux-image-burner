@@ -57,6 +57,42 @@ jobs:
           fi
           python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('$policy')"
 
+      # Three places have to agree on where the helper lives: the path
+      # compiled into the GUI, the path polkit authorizes, and the path the
+      # files actually install to. A mismatch is invisible until someone tries
+      # to burn something.
+      - name: Verify the install layout and that all three paths agree
+        run: |
+          stage="$(mktemp -d)"
+          DESTDIR="$stage" cmake --install build >/dev/null
+          find "$stage" -type f | sed "s|^$stage||" | sort
+
+          helper_dir="$(sed -n 's/^HELPER_INSTALL_DIR:STRING=//p' build/CMakeCache.txt)"
+          policy_dir="$(sed -n 's/^POLKIT_ACTIONS_DIR:STRING=//p' build/CMakeCache.txt)"
+          helper="$helper_dir/burner-helper"
+
+          test -x "$stage$helper" \
+            || { echo "::error::helper not installed to $helper"; exit 1; }
+
+          # polkit 0.105 reads only /usr/share/polkit-1/actions, so an action
+          # installed under a prefix would be ignored there.
+          case "$policy_dir" in
+            /usr/share/polkit-1/actions|/etc/polkit-1/actions) ;;
+            *) echo "::error::polkit may not read $policy_dir"; exit 1 ;;
+          esac
+          test -f "$stage$policy_dir/org.linuxburner.image-burner.policy" \
+            || { echo "::error::policy not installed to $policy_dir"; exit 1; }
+
+          grep -q "exec.path\">$helper<" \
+               "$stage$policy_dir/org.linuxburner.image-burner.policy" \
+            || { echo "::error::policy does not authorize $helper"; exit 1; }
+
+          # QStringLiteral stores the compiled-in path as UTF-16.
+          strings -e l build/linux-image-burner | grep -qxF "$helper" \
+            || { echo "::error::GUI does not look for the helper at $helper"; exit 1; }
+
+          echo "all three agree on $helper"
+
       - name: Check that no source writes an executable script to /tmp
         run: |
           if grep -rnE '/tmp/[a-z_]*script|QProcess.*"(ba)?sh"|system\(' src/; then
