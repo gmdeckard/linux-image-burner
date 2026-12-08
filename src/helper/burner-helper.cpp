@@ -989,18 +989,61 @@ int doFormat(const std::string &devicePath, const std::string &fsType,
     return 0;
 }
 
+std::string humanSize(long long bytes)
+{
+    if (bytes <= 0) {
+        return "unknown";
+    }
+    static const char *const units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    double value = static_cast<double>(bytes);
+    int unit = 0;
+    while (value >= 1024.0 && unit < 4) {
+        value /= 1024.0;
+        ++unit;
+    }
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.2f %s", value, units[unit]);
+    return buffer;
+}
+
+// Size in bytes from sysfs, which is world readable. Opening the device to ask
+// it directly needs membership of the disk group, so running "check" as an
+// ordinary user -- the whole point of the subcommand -- used to report -1.
+long long deviceSizeFromSysfs(const std::string &kernelName)
+{
+    const std::string raw = readSmallFile("/sys/class/block/" + kernelName + "/size");
+    if (raw.empty()) {
+        return -1;
+    }
+    errno = 0;
+    char *end = nullptr;
+    const long long sectors = std::strtoll(raw.c_str(), &end, 10);
+    if (errno != 0 || end == raw.c_str() || sectors <= 0) {
+        return -1;
+    }
+    return sectors * 512; // sysfs always reports 512-byte sectors
+}
+
 int doCheck(const std::string &devicePath)
 {
     const std::string kernelName = validateTargetDevice(devicePath);
+    const long long size = deviceSizeFromSysfs(kernelName);
 
-    const int fd = ::open(("/dev/" + kernelName).c_str(), O_RDONLY | O_CLOEXEC);
-    long long size = -1;
-    if (fd >= 0) {
-        size = static_cast<long long>(blockDeviceSize(fd));
-        ::close(fd);
+    emit("OK " + kernelName + " " + std::to_string(size) + " (" + humanSize(size) + ")");
+
+    // Say which disks were identified as carrying the running system. If this
+    // list is empty, or does not name the disk you booted from, the topology
+    // walk has failed on this machine and nothing here should be trusted --
+    // which is far more useful to see than an unexplained "OK".
+    const std::set<std::string> critical = protectedDisks();
+    std::string names;
+    for (const std::string &name : critical) {
+        names += (names.empty() ? "" : " ") + name;
     }
-
-    emit("OK " + kernelName + " " + std::to_string(size));
+    emit("INFO this device would be accepted as a target");
+    emit("INFO disks refused as carrying the running system: " +
+         (names.empty() ? std::string("NONE FOUND -- this is a bug, please report it")
+                        : names));
     return 0;
 }
 
