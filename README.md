@@ -118,6 +118,10 @@ cmake --build build --parallel
 sudo cmake --install build
 ```
 
+The polkit action installs to `/usr/share/polkit-1/actions` regardless of the
+prefix, because polkit 0.105 reads only that directory. Override with
+`-DPOLKIT_ACTIONS_DIR=...` if your polkit is configured differently.
+
 Installation is required for burning: `pkexec` will not run the helper from a
 build directory, because it is not owned by root. Device detection and image
 inspection work fine from a build tree.

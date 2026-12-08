@@ -34,6 +34,9 @@ remove_path "${PREFIX}/bin/linux-image-burner" "executable"
 remove_path "${PREFIX}/libexec/linux-image-burner" "privileged helper"
 remove_path "${PREFIX}/share/applications/linux-image-burner.desktop" "desktop file"
 remove_path "/usr/share/polkit-1/actions/org.linuxburner.image-burner.policy" "polkit policy"
+# A build configured with a different POLKIT_ACTIONS_DIR, or an older layout.
+remove_path "/usr/local/share/polkit-1/actions/org.linuxburner.image-burner.policy" "polkit policy (/usr/local)"
+remove_path "/etc/polkit-1/actions/org.linuxburner.image-burner.policy" "polkit policy (/etc)"
 
 # Artefacts of installs before 1.1.
 remove_path "/usr/local/bin/image-burner" "obsolete symlink"

@@ -71,6 +71,20 @@
 - Verification failure is now reported distinctly from write failure, and tells
   the user not to trust the device.
 
+### Packaging
+
+- The polkit action installs to `/usr/share/polkit-1/actions`, not
+  `${prefix}/share/polkit-1/actions`. polkit 0.120 and newer also scan
+  `/usr/local/share`, but 0.105 does not, so an action installed under
+  `/usr/local` was silently ignored there. Overridable with
+  `-DPOLKIT_ACTIONS_DIR`.
+- `install.sh` reads the helper and policy directories out of `CMakeCache.txt`
+  instead of assuming them, so it cannot disagree with what was built — it
+  previously checked a path CMake never created and aborted the install
+  part-way through. CI now stages an install and asserts that the path
+  compiled into the GUI, the path polkit authorizes and the path the files
+  land in all match.
+
 ### Changed
 
 - DMG, VHD, VHDX and VMDK are detected but refused as burn sources, with a
