@@ -58,6 +58,13 @@ constexpr off_t kFlushInterval = 16 * 1024 * 1024;     // flush dirty pages ever
 
 volatile sig_atomic_t g_cancelled = 0;
 
+// Set only by the --allow-loop-device option, which exists so the write and
+// verify paths can be exercised against a file-backed loop device instead of
+// real hardware. The GUI never passes it. A loop device is backed by a file,
+// so writing one cannot damage a disk -- but a mounted one is still refused,
+// because on a typical desktop the loop devices in use belong to snaps.
+bool g_allowLoopDevice = false;
+
 void onTerminate(int) { g_cancelled = 1; }
 
 // ---------------------------------------------------------------- utilities
@@ -193,6 +200,10 @@ bool isAcceptableDevicePath(const std::string &path)
     // mmcblkN
     if (name.rfind("mmcblk", 0) == 0) {
         return allDigits(name.substr(6));
+    }
+    // loopN, only when explicitly allowed for testing
+    if (g_allowLoopDevice && name.rfind("loop", 0) == 0) {
+        return allDigits(name.substr(4));
     }
     // nvmeXnY
     if (name.rfind("nvme", 0) == 0) {
@@ -544,6 +555,26 @@ std::string validateTargetDevice(const std::string &devicePath)
         fail(EXIT_REFUSED,
              "refusing to write to " + devicePath +
                  ": it holds a mounted system filesystem or active swap");
+    }
+
+    // A loop device is only reached with --allow-loop-device. Never unmount
+    // one: the loop devices in use on a desktop are almost always snap mounts,
+    // and silently pulling those out from under a running system would be a
+    // poor way to repay someone for testing carefully.
+    if (kernelName.rfind("loop", 0) == 0) {
+        for (const MountEntry &mount : readMounts()) {
+            const std::string name = kernelNameForRdev(mount.rdev);
+            if (name.empty()) {
+                continue;
+            }
+            std::set<std::string> base;
+            collectBaseDisks(name, base);
+            if (base.find(kernelName) != base.end()) {
+                fail(EXIT_REFUSED, "refusing to touch " + devicePath +
+                                       ": it is mounted at " + mount.mountPoint +
+                                       " (detach it with losetup -d first)");
+            }
+        }
     }
 
     return kernelName;
@@ -976,11 +1007,19 @@ int doCheck(const std::string &devicePath)
 void usage()
 {
     std::fprintf(stderr,
-                 "usage: burner-helper write  <image> <device> [--verify]\n"
+                 "usage: burner-helper [--allow-loop-device] <command> ...\n"
+                 "\n"
+                 "       burner-helper write  <image> <device> [--verify]\n"
                  "       burner-helper verify <image> <device>\n"
                  "       burner-helper check  <device>\n"
                  "       burner-helper format <device> <fat32|ntfs|exfat|ext4>"
-                 " <mbr|gpt> [label] [cluster-bytes]\n");
+                 " <mbr|gpt> [label] [cluster-bytes]\n"
+                 "\n"
+                 "  --allow-loop-device  also accept /dev/loopN as a target, so the write\n"
+                 "                       and verify paths can be tested against a\n"
+                 "                       file-backed device instead of real hardware.\n"
+                 "                       An unmounted loop device only. Not used by the\n"
+                 "                       graphical application.\n");
 }
 
 } // namespace
@@ -997,6 +1036,12 @@ int main(int argc, char *argv[])
     ::sigaction(SIGTERM, &sa, nullptr);
     ::sigaction(SIGINT, &sa, nullptr);
     ::signal(SIGPIPE, SIG_IGN);
+
+    if (argc >= 2 && std::strcmp(argv[1], "--allow-loop-device") == 0) {
+        g_allowLoopDevice = true;
+        --argc;
+        ++argv;
+    }
 
     if (argc < 2) {
         usage();

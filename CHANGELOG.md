@@ -71,6 +71,16 @@
 - Verification failure is now reported distinctly from write failure, and tells
   the user not to trust the device.
 
+### Added
+
+- `burner-helper --allow-loop-device`, which accepts an unmounted `/dev/loopN`
+  as a target so the write, verify and cancel paths can be exercised against a
+  file-backed device rather than real hardware. Mounted loop devices are still
+  refused — on a desktop they are usually snap mounts — and the GUI never
+  passes the flag.
+- `TESTING.md`: the order to do things in when installing this on a machine
+  whose disks matter.
+
 ### Packaging
 
 - The polkit action installs to `/usr/share/polkit-1/actions`, not
