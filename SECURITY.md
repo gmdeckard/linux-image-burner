@@ -82,6 +82,29 @@ Three safety defects were fixed alongside them:
 - **Every SATA disk was labelled a USB device** in the UI, because the
   transport check fell back to "the name starts with `sd`".
 
+## Accepted findings
+
+CodeQL reports two `cpp/path-injection` alerts against the image `open()` in
+`openImage()`, on the grounds that the path comes from `argv`. They are
+accurate about the data flow and are accepted rather than fixed, because the
+flow is the feature: the user names an image file and the helper copies it to a
+device. There is no confining directory to validate the path against, the way
+there would be for, say, a web server serving files from a document root.
+
+What bounds it instead:
+
+- The image is opened with the credentials of the user who authorized the
+  invocation, not as root, so the helper grants no read access that user does
+  not already have.
+- The descriptor is checked with `fstat`: it must be a regular, non-empty file.
+- Nothing is executed. The bytes are written to the target device and nowhere
+  else.
+
+The corresponding device-path alerts were real and were fixed: after
+validation the helper rebuilds the path from the name sysfs reported and
+re-checks the opened descriptor, so the caller's string no longer reaches any
+file operation.
+
 ## Reporting a vulnerability
 
 Open a GitHub security advisory on the repository, or an issue if the problem
