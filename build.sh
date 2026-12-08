@@ -28,15 +28,17 @@ for tool in cmake make g++; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 
-if ! cmake --find-package -DNAME=Qt6 -DCOMPILER_ID=GNU -DLANGUAGE=CXX -DMODE=EXIST \
-        >/dev/null 2>&1; then
-    # cmake --find-package is deprecated and unreliable; fall back to probing
-    # for the Qt 6 CMake package directory.
-    if ! ls -d /usr/lib/*/cmake/Qt6 /usr/lib/cmake/Qt6 /usr/local/lib/cmake/Qt6 \
-            >/dev/null 2>&1; then
-        missing+=("qt6-base-dev")
+# Probe for the Qt 6 CMake package directory. Testing each candidate
+# separately matters: "ls a b" reports failure when only b is missing.
+qt6_found=0
+for dir in /usr/lib/*/cmake/Qt6 /usr/lib/cmake/Qt6 /usr/local/lib/cmake/Qt6 \
+           /usr/lib64/cmake/Qt6 /opt/qt6/lib/cmake/Qt6; do
+    if [ -d "$dir" ]; then
+        qt6_found=1
+        break
     fi
-fi
+done
+[ "$qt6_found" -eq 1 ] || missing+=("qt6-base-dev")
 
 if [ ${#missing[@]} -gt 0 ]; then
     print_error "Missing required packages: ${missing[*]}"

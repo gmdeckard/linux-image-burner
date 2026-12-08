@@ -33,11 +33,11 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_centralWidget(nullptr)
     , m_logVisible(false)
-    , m_isBurning(false)
-    , m_advancedVisible(false)
     , m_deviceManager(new DeviceManager(this))
     , m_imageHandler(new ImageHandler(this))
     , m_burner(new Burner(this))
+    , m_isBurning(false)
+    , m_advancedVisible(false)
 {
     setWindowTitle("Linux Image Burner");
     setWindowIcon(QIcon(":/icons/app-icon.png"));
