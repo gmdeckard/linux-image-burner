@@ -18,6 +18,12 @@
   physical disk underneath it. Active swap is covered too.
 - `validateBurnOptions()` now enforces the safety checks it previously only
   described, and the Start button consults it.
+- The source image is opened with the authorizing user's credentials rather
+  than as root, so the helper cannot be used to copy a root-only file onto
+  removable media. Device paths are rebuilt from sysfs after validation and the
+  opened descriptor is re-checked with `fstat`, closing the gap between
+  validating a path and opening it. (Both prompted by CodeQL
+  `cpp/path-injection` findings on the first revision of the helper.)
 - Compiled with `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, full RELRO,
   non-executable stack, PIE and an expanded warning set. An opt-in
   `ENABLE_SANITIZERS` build is available.

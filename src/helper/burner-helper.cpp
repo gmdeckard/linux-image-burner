@@ -32,7 +32,9 @@
 #include <climits>
 #include <dirent.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <linux/fs.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -216,6 +218,67 @@ bool isAcceptableLabel(const std::string &label)
         }
     }
     return true;
+}
+
+// ------------------------------------------------------- caller identity
+
+// pkexec exports the uid of the user who authorized this invocation. We use it
+// to open the source image as that user rather than as root: otherwise the
+// helper would read any root-readable file and copy it to removable media.
+// Authorizing this action is not meant to be a way to extract /etc/shadow.
+uid_t authorizingUid()
+{
+    const char *value = ::getenv("PKEXEC_UID");
+    if (value == nullptr || *value == '\0') {
+        return 0;
+    }
+    errno = 0;
+    char *end = nullptr;
+    const unsigned long parsed = std::strtoul(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed == 0 ||
+        parsed > 0xFFFFFFFEUL) {
+        return 0;
+    }
+    return static_cast<uid_t>(parsed);
+}
+
+// Opens a path with the credentials of the authorizing user, restoring root
+// before returning. Returns -1 with errno set, exactly like open().
+int openAsUser(const std::string &path, uid_t uid)
+{
+    gid_t gid = 0;
+    if (const struct passwd *pw = ::getpwuid(uid)) {
+        gid = pw->pw_gid;
+    } else {
+        errno = EPERM;
+        return -1;
+    }
+
+    // Supplementary groups must go before the euid change, while we still
+    // have the privilege to set them; otherwise root's groups would grant
+    // access the user does not have.
+    if (::setgroups(1, &gid) != 0 || ::setresgid(static_cast<gid_t>(-1), gid, 0) != 0 ||
+        ::setresuid(static_cast<uid_t>(-1), uid, 0) != 0) {
+        fail(EXIT_IO, "cannot assume the calling user's identity");
+    }
+
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int savedErrno = errno;
+
+    // Failing to get root back would leave the rest of the operation running
+    // with the wrong credentials; there is no safe way to continue.
+    if (::setresuid(static_cast<uid_t>(-1), 0, 0) != 0 ||
+        ::setresgid(static_cast<gid_t>(-1), 0, 0) != 0) {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+        fail(EXIT_IO, "cannot restore privileges");
+    }
+    const gid_t rootGroup = 0;
+    ::setgroups(1, &rootGroup);
+
+    errno = savedErrno;
+    return fd;
 }
 
 // --------------------------------------------------- block device topology
@@ -489,22 +552,37 @@ std::string validateTargetDevice(const std::string &devicePath)
 Target openTargetDevice(const std::string &devicePath, bool forWriting)
 {
     Target target;
-    target.path = devicePath;
     target.kernelName = validateTargetDevice(devicePath);
+
+    // From here on, use a path rebuilt from the name sysfs gave us rather than
+    // the string we were handed. They denote the same device -- validation
+    // resolved one into the other -- but the rebuilt one cannot name anything
+    // outside /dev whatever the caller passed, and it keeps the argument out
+    // of every subsequent file operation.
+    target.path = "/dev/" + target.kernelName;
 
     // Unmount in both cases: after a write the desktop's automounter often
     // grabs the freshly written filesystem, which would then make the
     // verification pass fail to open the device.
     unmountEverythingOn(target.kernelName);
 
-    target.fd = ::open(devicePath.c_str(),
+    target.fd = ::open(target.path.c_str(),
                        (forWriting ? (O_WRONLY | O_EXCL) : O_RDONLY) | O_CLOEXEC);
     if (target.fd < 0) {
         // O_EXCL on a block device fails if the kernel considers it in use
         // (mounted, held by device-mapper, ...). That is worth reporting
         // rather than overriding.
-        fail(EXIT_IO, std::string("cannot open ") + devicePath + ": " + std::strerror(errno) +
+        fail(EXIT_IO, std::string("cannot open ") + target.path + ": " + std::strerror(errno) +
                           (errno == EBUSY ? " (device is in use)" : ""));
+    }
+
+    // Confirm what we actually opened. Validation inspected the path; this
+    // checks the file descriptor, so a device node swapped in between the two
+    // cannot turn a validated disk into something else.
+    struct stat opened;
+    if (::fstat(target.fd, &opened) != 0 || !S_ISBLK(opened.st_mode) ||
+        kernelNameForRdev(opened.st_rdev) != target.kernelName) {
+        fail(EXIT_REFUSED, "device changed identity while opening it: " + target.path);
     }
 
     target.size = blockDeviceSize(target.fd);
@@ -516,9 +594,19 @@ Target openTargetDevice(const std::string &devicePath, bool forWriting)
 
 int openImage(const std::string &imagePath, off_t *sizeOut)
 {
-    int fd = ::open(imagePath.c_str(), O_RDONLY | O_CLOEXEC);
+    // Only meaningful when we hold root and know who authorized us. Run
+    // directly as an ordinary user -- which is how the test suite exercises
+    // the refusal paths -- our credentials are already theirs.
+    const uid_t caller = authorizingUid();
+    const bool dropForOpen = (::geteuid() == 0) && (caller != 0) && (caller != ::geteuid());
+
+    const int fd = dropForOpen ? openAsUser(imagePath, caller)
+                               : ::open(imagePath.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        fail(EXIT_REFUSED, std::string("cannot read image: ") + std::strerror(errno));
+        fail(EXIT_REFUSED, std::string("cannot read image: ") + std::strerror(errno) +
+                               (dropForOpen && errno == EACCES
+                                    ? " (the image must be readable by you, not only by root)"
+                                    : ""));
     }
     struct stat st;
     if (::fstat(fd, &st) != 0) {
@@ -696,7 +784,7 @@ int doWrite(const std::string &imagePath, const std::string &devicePath, bool ve
         // to authenticate a second time just to read back what we wrote is a
         // good way to train them into clicking through prompts. Drop the page
         // cache for the device first so the comparison reads the medium.
-        const int readFd = ::open(devicePath.c_str(), O_RDONLY | O_CLOEXEC);
+        const int readFd = ::open(device.path.c_str(), O_RDONLY | O_CLOEXEC);
         if (readFd < 0) {
             fail(EXIT_IO, std::string("cannot reopen device for verification: ") +
                               std::strerror(errno));
@@ -874,7 +962,7 @@ int doCheck(const std::string &devicePath)
 {
     const std::string kernelName = validateTargetDevice(devicePath);
 
-    const int fd = ::open(devicePath.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(("/dev/" + kernelName).c_str(), O_RDONLY | O_CLOEXEC);
     long long size = -1;
     if (fd >= 0) {
         size = static_cast<long long>(blockDeviceSize(fd));

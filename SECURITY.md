@@ -28,11 +28,20 @@ of the GUI:
   `/nix` and their variants) or an active swap area. This is resolved by walking
   `/sys/class/block/*/slaves`, so LVM, dm-crypt and MD stacks resolve to the
   physical disks underneath them.
-- The source must be a regular, non-empty file.
+- The source must be a regular, non-empty file, and it is opened with the
+  credentials of the user who authorized the invocation (`PKEXEC_UID`), not as
+  root. Authorizing a burn is therefore not a way to copy a root-only file such
+  as `/etc/shadow` onto removable media.
 - Volume labels must match a conservative character set, and cluster sizes must
   be powers of two in a sane range.
 - A short write is an error. Success is reported only after `fsync` returns and
   the full image length has been written.
+
+Once the target has been validated, the helper rebuilds the device path from
+the name sysfs reported and uses that for every subsequent operation, then
+confirms with `fstat` that the opened descriptor is still the same block
+device. A node swapped in between validation and open cannot redirect the
+write.
 
 It never invokes a shell. External programs (`parted`, `mkfs.*`, `partprobe`)
 are run with `execve` and an explicit argv, with a fixed `PATH` in the child

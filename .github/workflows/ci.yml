@@ -18,7 +18,7 @@ jobs:
       matrix:
         build_type: [Release, Debug]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
@@ -67,7 +67,7 @@ jobs:
     name: Helper under ASan/UBSan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -84,15 +84,28 @@ jobs:
     name: Static analysis
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cppcheck
-      - name: cppcheck
+      # The helper is Qt-free, so it gets the strict pass.
+      - name: cppcheck (privileged helper)
         run: |
-          cppcheck --enable=warning,performance,portability \
+          cppcheck --enable=warning,performance,portability,style \
                    --inline-suppr --std=c++17 --error-exitcode=1 \
                    --suppress=missingIncludeSystem \
                    --suppress=useStlAlgorithm \
-                   -I src src/helper src/core src/utils
+                   src/helper
+
+      # The GUI needs --library=qt for Q_UNUSED and friends, and
+      # unknownMacro suppressed for `signals:`/`slots:`, which cppcheck
+      # cannot parse without moc's definitions.
+      - name: cppcheck (application)
+        run: |
+          cppcheck --enable=warning,performance,portability \
+                   --library=qt --inline-suppr --std=c++17 --error-exitcode=1 \
+                   --suppress=missingIncludeSystem \
+                   --suppress=useStlAlgorithm \
+                   --suppress=unknownMacro \
+                   -I src src/core src/ui src/utils src/main.cpp

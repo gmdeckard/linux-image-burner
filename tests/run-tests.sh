@@ -61,6 +61,7 @@ expect 2 "character device"                -- write "$IMAGE" /dev/null
 expect 2 "nonexistent but plausible name"  -- write "$IMAGE" /dev/sdzz
 expect 2 "missing image"                   -- write "$WORKDIR/absent.img" /dev/sdb
 expect 2 "image is a directory"            -- write "$WORKDIR" /dev/sdb
+expect 2 "image the caller cannot read"    -- write /etc/shadow /dev/sdb
 expect 2 "label with shell metacharacters" -- format /dev/sdz fat32 mbr '$(id)'
 expect 2 "label with a quote"              -- format /dev/sdz fat32 mbr "a'b"
 
@@ -115,6 +116,23 @@ if [ -e "$WORKDIR/pwned" ]; then
 else
     echo "  ok    command substitution in an image path was not executed"
     PASS=$((PASS + 1))
+fi
+
+echo
+echo "The image is opened as the authorizing user, not as root:"
+# When the helper runs as root through pkexec it drops to PKEXEC_UID to open
+# the source image, so authorizing a burn is not a way to copy a root-only
+# file onto removable media. Unprivileged here, so this checks the plumbing
+# does not change behaviour when the credentials are already the caller's.
+# Capture first: under "set -o pipefail" the pipeline would inherit the
+# helper's non-zero exit status and the test would never see grep's result.
+readable_output="$(PKEXEC_UID="$(id -u)" "$HELPER" write "$IMAGE" /dev/sdzz 2>&1 || true)"
+if printf '%s' "$readable_output" | grep -q "device does not exist"; then
+    echo "  ok    a readable image is accepted with PKEXEC_UID set"
+    PASS=$((PASS + 1))
+else
+    echo "  FAIL  PKEXEC_UID handling changed the outcome for a readable image"
+    FAIL=$((FAIL + 1))
 fi
 
 echo
