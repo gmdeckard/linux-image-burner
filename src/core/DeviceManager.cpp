@@ -9,8 +9,49 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QStandardPaths>
 #include <unistd.h>
 #include <sys/mount.h>
+
+namespace {
+
+// Resolve external tools to an absolute path once, and never rely on an
+// inherited PATH to decide which binary runs.
+QString toolPath(const QString &name)
+{
+    static const QStringList dirs = {QStringLiteral("/usr/bin"), QStringLiteral("/bin"),
+                                     QStringLiteral("/usr/sbin"), QStringLiteral("/sbin")};
+    for (const QString &dir : dirs) {
+        const QString candidate = dir + QLatin1Char('/') + name;
+        if (QFileInfo(candidate).isExecutable()) {
+            return candidate;
+        }
+    }
+    return QStandardPaths::findExecutable(name);
+}
+
+const char *const kLsblkColumns = "NAME,SIZE,TYPE,MOUNTPOINT,RM,VENDOR,MODEL,FSTYPE,UUID,TRAN,RO";
+
+QString unescapeMountField(const QString &field)
+{
+    QString out;
+    out.reserve(field.size());
+    for (int i = 0; i < field.size(); ++i) {
+        if (field.at(i) == QLatin1Char('\\') && i + 3 < field.size()) {
+            bool ok = false;
+            const int value = field.mid(i + 1, 3).toInt(&ok, 8);
+            if (ok) {
+                out.append(QChar(value));
+                i += 3;
+                continue;
+            }
+        }
+        out.append(field.at(i));
+    }
+    return out;
+}
+
+} // namespace
 
 DeviceManager::DeviceManager(QObject *parent)
     : QObject(parent)
@@ -23,7 +64,7 @@ DeviceManager::DeviceManager(QObject *parent)
             this, &DeviceManager::onDirectoryChanged);
     
     // Setup monitoring timer
-    m_monitorTimer->setInterval(2000); // Check every 2 seconds
+    m_monitorTimer->setInterval(5000); // Backstop for the /dev watcher
     connect(m_monitorTimer, &QTimer::timeout,
             this, &DeviceManager::onMonitorTimer);
 }
@@ -39,7 +80,8 @@ QList<DeviceInfo> DeviceManager::getRemovableDevices()
     
     // Use lsblk to get device information without requiring root
     QProcess lsblk;
-    lsblk.start("lsblk", QStringList() << "-J" << "-o" << "NAME,SIZE,TYPE,MOUNTPOINT,RM,VENDOR,MODEL,FSTYPE,UUID,TRAN");
+    lsblk.start(toolPath(QStringLiteral("lsblk")),
+                QStringList() << "-J" << "-b" << "-o" << kLsblkColumns);
     lsblk.waitForFinished(5000);
     
     if (lsblk.exitCode() == 0) {
@@ -56,7 +98,8 @@ QList<DeviceInfo> DeviceManager::getAllStorageDevices()
     
     // Use lsblk to get all storage device information
     QProcess lsblk;
-    lsblk.start("lsblk", QStringList() << "-J" << "-o" << "NAME,SIZE,TYPE,MOUNTPOINT,RM,VENDOR,MODEL,FSTYPE,UUID,TRAN");
+    lsblk.start(toolPath(QStringLiteral("lsblk")),
+                QStringList() << "-J" << "-b" << "-o" << kLsblkColumns);
     lsblk.waitForFinished(5000);
     
     if (lsblk.exitCode() == 0) {
@@ -71,7 +114,8 @@ DeviceInfo DeviceManager::getDeviceInfo(const QString &devicePath)
 {
     // Use lsblk to get device info instead of direct file access
     QProcess lsblk;
-    lsblk.start("lsblk", QStringList() << "-J" << "-o" << "NAME,SIZE,TYPE,MOUNTPOINT,RM,VENDOR,MODEL,FSTYPE,UUID,TRAN" << devicePath);
+    lsblk.start(toolPath(QStringLiteral("lsblk")),
+                QStringList() << "-J" << "-b" << "-o" << kLsblkColumns << devicePath);
     lsblk.waitForFinished(5000);
     
     if (lsblk.exitCode() == 0) {
@@ -82,12 +126,10 @@ DeviceInfo DeviceManager::getDeviceInfo(const QString &devicePath)
         }
     }
     
-    // Fallback: create basic info if lsblk fails
-    DeviceInfo info;
-    info.path = devicePath;
-    QString deviceName = QFileInfo(devicePath).fileName();
-    info.name = deviceName;
-    return info;
+    // Fallback when lsblk is unavailable or fails: read what sysfs can tell
+    // us directly. Returning a half-filled struct would leave the UI deciding
+    // how dangerous this device is from default values.
+    return parseDeviceInfo(devicePath);
 }
 
 bool DeviceManager::unmountDevice(const QString &devicePath)
@@ -96,7 +138,7 @@ bool DeviceManager::unmountDevice(const QString &devicePath)
     
     for (const QString &mountPoint : mountPoints) {
         QProcess umount;
-        umount.start("umount", QStringList() << mountPoint);
+        umount.start(toolPath(QStringLiteral("umount")), QStringList() << mountPoint);
         umount.waitForFinished(5000);
         
         if (umount.exitCode() != 0) {
@@ -140,7 +182,7 @@ bool DeviceManager::ejectDevice(const QString &devicePath)
     
     // Then eject the device
     QProcess eject;
-    eject.start("eject", QStringList() << devicePath);
+    eject.start(toolPath(QStringLiteral("eject")), QStringList() << devicePath);
     eject.waitForFinished(5000);
     
     return eject.exitCode() == 0;
@@ -182,7 +224,7 @@ bool DeviceManager::isDeviceWritable(const QString &devicePath)
 bool DeviceManager::isDeviceBusy(const QString &devicePath)
 {
     QProcess lsof;
-    lsof.start("lsof", QStringList() << devicePath);
+    lsof.start(toolPath(QStringLiteral("lsof")), QStringList() << devicePath);
     lsof.waitForFinished(2000);
     
     return !lsof.readAllStandardOutput().isEmpty();
@@ -220,7 +262,18 @@ void DeviceManager::refreshDevices()
         }
     }
     
-    if (currentDevices.size() != m_lastDeviceList.size()) {
+    QStringList currentPaths;
+    for (const DeviceInfo &device : currentDevices) {
+        currentPaths << device.path;
+    }
+    QStringList previousPaths;
+    for (const DeviceInfo &device : m_lastDeviceList) {
+        previousPaths << device.path;
+    }
+    currentPaths.sort();
+    previousPaths.sort();
+    
+    if (currentPaths != previousPaths) {
         emit deviceListChanged();
     }
     
@@ -264,7 +317,7 @@ DeviceInfo DeviceManager::parseDeviceInfo(const QString &devicePath)
 QString DeviceManager::readSysfsAttribute(const QString &devicePath, const QString &attribute)
 {
     QString deviceName = QFileInfo(devicePath).fileName();
-    QString sysfsPath = QString("/sys/block/%1/%2").arg(deviceName, attribute);
+    QString sysfsPath = QString("/sys/class/block/%1/%2").arg(deviceName, attribute);
     
     QFile file(sysfsPath);
     if (file.open(QIODevice::ReadOnly)) {
@@ -282,10 +335,20 @@ QStringList DeviceManager::getMountPoints(const QString &devicePath)
     if (mounts.open(QIODevice::ReadOnly)) {
         QTextStream stream(&mounts);
         while (!stream.atEnd()) {
-            QString line = stream.readLine();
-            QStringList parts = line.split(' ');
-            if (parts.size() >= 2 && parts[0].startsWith(devicePath)) {
-                mountPoints.append(parts[1]);
+            const QStringList parts =
+                stream.readLine().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (parts.size() < 2) {
+                continue;
+            }
+            const QString mountedDevice = unescapeMountField(parts.at(0));
+            // Match the device itself or one of its partitions, without
+            // matching an unrelated device that merely shares a prefix
+            // (/dev/sdb must not match /dev/sdbb).
+            static const QRegularExpression partitionSuffix(QStringLiteral("^p?[0-9]*$"));
+            if (mountedDevice == devicePath ||
+                (mountedDevice.startsWith(devicePath) &&
+                 partitionSuffix.match(mountedDevice.mid(devicePath.size())).hasMatch())) {
+                mountPoints.append(unescapeMountField(parts.at(1)));
             }
         }
     }
@@ -302,7 +365,7 @@ bool DeviceManager::isRemovableDevice(const QString &devicePath)
 QString DeviceManager::getDeviceModel(const QString &devicePath)
 {
     QString deviceName = QFileInfo(devicePath).fileName();
-    QString modelPath = QString("/sys/block/%1/device/model").arg(deviceName);
+    QString modelPath = QString("/sys/class/block/%1/device/model").arg(deviceName);
     
     QFile file(modelPath);
     if (file.open(QIODevice::ReadOnly)) {
@@ -315,7 +378,7 @@ QString DeviceManager::getDeviceModel(const QString &devicePath)
 QString DeviceManager::getDeviceVendor(const QString &devicePath)
 {
     QString deviceName = QFileInfo(devicePath).fileName();
-    QString vendorPath = QString("/sys/block/%1/device/vendor").arg(deviceName);
+    QString vendorPath = QString("/sys/class/block/%1/device/vendor").arg(deviceName);
     
     QFile file(vendorPath);
     if (file.open(QIODevice::ReadOnly)) {
@@ -338,7 +401,7 @@ qint64 DeviceManager::getDeviceSize(const QString &devicePath)
 QString DeviceManager::getFileSystemType(const QString &devicePath)
 {
     QProcess blkid;
-    blkid.start("blkid", QStringList() << "-o" << "value" << "-s" << "TYPE" << devicePath);
+    blkid.start(toolPath(QStringLiteral("blkid")), QStringList() << "-o" << "value" << "-s" << "TYPE" << devicePath);
     blkid.waitForFinished(2000);
     
     return QString::fromUtf8(blkid.readAllStandardOutput()).trimmed();
@@ -347,7 +410,7 @@ QString DeviceManager::getFileSystemType(const QString &devicePath)
 QString DeviceManager::getDeviceUUID(const QString &devicePath)
 {
     QProcess blkid;
-    blkid.start("blkid", QStringList() << "-o" << "value" << "-s" << "UUID" << devicePath);
+    blkid.start(toolPath(QStringLiteral("blkid")), QStringList() << "-o" << "value" << "-s" << "UUID" << devicePath);
     blkid.waitForFinished(2000);
     
     return QString::fromUtf8(blkid.readAllStandardOutput()).trimmed();
@@ -358,7 +421,7 @@ bool DeviceManager::isUSBDevice(const QString &devicePath)
     QString deviceName = QFileInfo(devicePath).fileName();
     
     // Check if device is connected via USB
-    QString subsystemPath = QString("/sys/block/%1/device/subsystem").arg(deviceName);
+    QString subsystemPath = QString("/sys/class/block/%1/device/subsystem").arg(deviceName);
     QFileInfo subsystemInfo(subsystemPath);
     
     if (subsystemInfo.exists() && subsystemInfo.isSymLink()) {
@@ -419,16 +482,20 @@ QList<DeviceInfo> DeviceManager::parseLsblkOutput(const QByteArray &output, bool
         info.fileSystem = device["fstype"].toString();
         info.uuid = device["uuid"].toString();
         
-        // Parse size
-        QString sizeStr = device["size"].toString();
-        info.sizeString = sizeStr;
-        info.size = parseSizeString(sizeStr);
+        // With "lsblk -b" the size is an exact byte count, so there is no
+        // need to parse a rounded human-readable string back into bytes.
+        const QJsonValue sizeValue = device["size"];
+        info.size = sizeValue.isString() ? parseSizeString(sizeValue.toString())
+                                         : static_cast<qint64>(sizeValue.toDouble());
+        info.sizeString = formatSize(info.size);
         
-        // Determine device type - use TRAN field for better USB detection
-        QString transport = device["tran"].toString();
-        QString deviceName = device["name"].toString();
-        info.isUSB = (transport == "usb") || deviceName.startsWith("sd");
-        info.isMMC = deviceName.startsWith("mmcblk");
+        // Transport only. The previous "or the name starts with sd" fallback
+        // labelled every SATA disk in the machine as a USB stick.
+        const QString transport = device["tran"].toString();
+        const QString deviceName = device["name"].toString();
+        info.isUSB = (transport == QStringLiteral("usb"));
+        info.isMMC = deviceName.startsWith(QStringLiteral("mmcblk")) ||
+                     transport == QStringLiteral("mmc");
         
         // Get mount points without requiring device access
         QStringList mountPoints;
@@ -438,8 +505,14 @@ QList<DeviceInfo> DeviceManager::parseLsblkOutput(const QByteArray &output, bool
         }
         info.mountPoints = mountPoints;
         
-        // Skip devices with zero size
+        // Skip devices with zero size (empty card readers) and read-only ones.
         if (info.size == 0) {
+            continue;
+        }
+        const QJsonValue roValue = device["ro"];
+        const bool readOnly = roValue.isBool() ? roValue.toBool()
+                                               : roValue.toString() == QStringLiteral("1");
+        if (readOnly) {
             continue;
         }
         

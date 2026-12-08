@@ -1,19 +1,10 @@
 #ifndef BURNER_H
 #define BURNER_H
 
-#include <QObject>
-#include <QThread>
-#include <QProcess>
-#include <QTimer>
-#include <QMutex>
 #include <QDateTime>
-
-enum class BurnMode {
-    DDMode,          // Direct disk copy (dd)
-    ISOHybridMode,   // ISO hybrid mode
-    UEFIMode,        // UEFI compatible mode
-    WindowsToGo      // Windows To Go mode
-};
+#include <QObject>
+#include <QProcess>
+#include <QString>
 
 enum class PartitionScheme {
     MBR,
@@ -30,40 +21,45 @@ enum class FileSystem {
 struct BurnOptions {
     QString imagePath;
     QString devicePath;
-    BurnMode mode;
-    PartitionScheme partitionScheme;
-    FileSystem fileSystem;
+    PartitionScheme partitionScheme = PartitionScheme::MBR;
+    FileSystem fileSystem = FileSystem::FAT32;
     QString volumeLabel;
-    bool quickFormat;
-    bool verifyAfterBurn;
-    bool createBootableUSB;
-    bool addFixupFiles;
-    int clusterSize;
-    bool badBlockCheck;
+    bool verifyAfterBurn = false;
+    int clusterSize = 0;
 };
 
+// Drives the privileged helper (burner-helper) through pkexec.
+//
+// Nothing here runs a shell, builds a command line as text, or writes a
+// script to disk: the helper is executed with an explicit argument vector, so
+// an image path or volume label can never be interpreted as a command. All
+// device-level work -- unmounting, the write itself, verification and
+// formatting -- happens inside the helper, which re-validates every argument
+// and refuses to touch a disk carrying a mounted system filesystem.
+//
+// Every operation is asynchronous. No method here blocks the GUI thread.
 class Burner : public QObject
 {
     Q_OBJECT
 
 public:
     explicit Burner(QObject *parent = nullptr);
-    ~Burner();
+    ~Burner() override;
 
-    // Main burning operations
     void burnImage(const BurnOptions &options);
-    void formatDevice(const QString &devicePath, FileSystem fs, const QString &label = QString());
+    void formatDevice(const QString &devicePath, FileSystem fs, const QString &label = QString(),
+                      PartitionScheme scheme = PartitionScheme::MBR, int clusterSize = 0);
     void verifyBurn(const QString &imagePath, const QString &devicePath);
-    
-    // Control operations
+
     void cancel();
-    void pause();
-    void resume();
-    
-    // Status
-    bool isBurning() const { return m_isBurning; }
-    bool isPaused() const { return m_isPaused; }
+
+    bool isBusy() const { return m_process != nullptr; }
     bool isCancelled() const { return m_isCancelled; }
+
+    // Absolute path of the privileged helper, or an empty string if it is not
+    // installed. Exposed so the UI can warn early instead of at burn time.
+    static QString helperPath();
+    static QString pkexecPath();
 
 signals:
     void progressChanged(int percentage);
@@ -77,54 +73,45 @@ signals:
     void error(const QString &message);
 
 private slots:
-    void onProgressTimer();
     void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onProcessError(QProcess::ProcessError error);
+    void onProcessError(QProcess::ProcessError processError);
     void onProcessOutput();
+    void onProcessStderr();
 
 private:
-    bool m_isBurning;
-    bool m_isPaused;
-    bool m_isCancelled;
-    
-    QProcess *m_process;
-    QTimer *m_progressTimer;
-    QMutex m_mutex;
-    
+    enum class Operation {
+        None,
+        Write,
+        Verify,
+        // A write that was asked to read the device back afterwards. The same
+        // privileged invocation does both, so the user authenticates once.
+        VerifyAfterWrite,
+        Format
+    };
+
+    bool startHelper(Operation operation, const QStringList &arguments);
+    void handleHelperLine(const QString &line);
+    void resetProgress();
+    void finishOperation(bool success, const QString &message);
+    void cleanUpProcess();
+
+    static QString formatSpeed(double bytesPerSecond);
+    static QString formatTimeRemaining(qint64 bytesRemaining, double bytesPerSecond);
+
+    QProcess *m_process = nullptr;
+    Operation m_operation = Operation::None;
     BurnOptions m_currentOptions;
-    qint64 m_totalBytes;
-    qint64 m_bytesWritten;
-    QDateTime m_startTime;
-    QDateTime m_lastUpdateTime;
-    qint64 m_lastBytesWritten;
-    
-    // Helper methods
-    bool prepareDevice(const QString &devicePath, const BurnOptions &options);
-    bool createPartitionTable(const QString &devicePath, PartitionScheme scheme);
-    bool createPartition(const QString &devicePath, FileSystem fs, const QString &label);
-    bool formatPartition(const QString &partitionPath, FileSystem fs, const QString &label);
-    bool burnWithDD(const BurnOptions &options);
-    bool burnWithUEFI(const BurnOptions &options);
-    bool burnWithWindowsToGo(const BurnOptions &options);
-    bool addBootFiles(const QString &devicePath, const BurnOptions &options);
-    
-    // Progress tracking
-    void updateProgress();
-    qint64 getBytesWritten(const QString &devicePath);
-    QString calculateSpeed(qint64 bytes, qint64 timeMs);
-    QString calculateTimeRemaining(qint64 bytesRemaining, double speedBytesPerSec);
-    
-    // Utility functions
-    QString getFileSystemCommand(FileSystem fs);
-    QStringList getFormatArguments(FileSystem fs, const QString &label, int clusterSize);
-    bool unmountDevice(const QString &devicePath);
-    bool syncDevice(const QString &devicePath);
-    QString getPartitionPath(const QString &devicePath, int partitionNumber);
-    
-    // Verification
-    bool verifyImageChecksum(const QString &imagePath, const QString &devicePath);
-    QString calculateMD5(const QString &filePath);
-    QString calculateSHA256(const QString &filePath);
+    QString m_pendingStderr;
+    QString m_stdoutBuffer;
+    QString m_helperError;
+
+    bool m_isCancelled = false;
+    bool m_sawDone = false;
+
+    qint64 m_totalBytes = 0;
+    qint64 m_bytesProcessed = 0;
+    qint64 m_lastSampleBytes = 0;
+    QDateTime m_lastSampleTime;
 };
 
 #endif // BURNER_H

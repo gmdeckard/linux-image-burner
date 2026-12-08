@@ -9,7 +9,8 @@ linux-image-burner is a comprehensive USB/DVD image burning tool designed as a L
 ### Quick Installation
 ```bash
 # 1. Install dependencies
-sudo apt install build-essential cmake qt6-base-dev qt6-tools-dev policykit-1
+sudo apt install build-essential cmake qt6-base-dev policykit-1 \
+                 parted dosfstools exfatprogs ntfs-3g
 
 # 2. Build the application
 ./build.sh
@@ -33,12 +34,12 @@ sudo ./install.sh
 ### Basic Operation
 
 1. **Launch Application**
-   - No sudo required to start
+   - No sudo required, and do not use it: the GUI is meant to be unprivileged
    - GUI will appear with device list
 
 2. **Select Image File**
    - Click "Select Image..." button
-   - Choose ISO, IMG, DMG, VHD, VHDX, or VMDK file
+   - Choose an ISO or raw disk image (.img/.raw)
    - Image information will be displayed
 
 3. **Select Target Device**
@@ -82,10 +83,10 @@ During burning, you'll see:
 |--------|-------------|----------|-------|
 | ISO | CD/DVD/Blu-ray images | Yes | Most common format |
 | IMG | Raw disk images | Yes | Linux/Windows images |
-| DMG | Apple Disk Images | Yes | macOS installer images |
-| VHD | Virtual Hard Disk | Yes | Microsoft virtual disks |
-| VHDX | Enhanced VHD | Yes | Newer VHD format |
-| VMDK | VMware disk | Yes | VMware virtual disks |
+| DMG | Apple Disk Images | No | Not a raw image; convert first |
+| VHD | Virtual Hard Disk | No | `qemu-img convert -O raw in.vhd out.img` |
+| VHDX | Enhanced VHD | No | Convert as above |
+| VMDK | VMware disk | No | Convert to raw first |
 
 ### File Systems
 | System | Max Size | Max File | Compatibility | Bootable |
@@ -105,9 +106,12 @@ During burning, you'll see:
 - Check if device is mounted elsewhere
 
 **"Permission denied"**
-- Install policykit: `sudo apt install policykit-1`
+- Install polkit: `sudo apt install policykit-1`
+- Ask the helper what it thinks of your device (read-only, no privileges):
+  `/usr/local/libexec/linux-image-burner/burner-helper check /dev/sdX`
 - Check pkexec is working: `pkexec --version`
-- Try running as root if pkexec fails
+- Do not work around a pkexec failure by running the GUI as root; install the
+  helper instead with `sudo ./install.sh`
 
 **"Image too large"**
 - Use a larger USB drive
@@ -196,9 +200,9 @@ This removes:
 ### Burning Process
 1. Image validation and analysis
 2. Device preparation and unmounting
-3. Temporary script creation for dd command
+3. pkexec launches the privileged helper with an argument vector
 4. Privilege escalation via pkexec
-5. dd execution with progress monitoring
+5. the helper writes the image and reports flushed bytes as it goes
 6. Device synchronization and cleanup
 
 ### Security Model

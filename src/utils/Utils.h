@@ -30,7 +30,6 @@ public:
     // String utilities
     static QString sanitizeFileName(const QString &fileName);
     static QString capitalizeFirst(const QString &text);
-    static QStringList splitCommandLine(const QString &command);
     static QString joinWithCommas(const QStringList &list);
     
     // System utilities
@@ -45,7 +44,6 @@ public:
     static bool isFileReadable(const QString &filePath);
     static bool isFileWritable(const QString &filePath);
     static qint64 getFileSize(const QString &filePath);
-    static QString getFileMD5(const QString &filePath);
     static QString getFileSHA256(const QString &filePath);
     
     // Device utilities
@@ -60,11 +58,7 @@ public:
     static int getNextPowerOfTwo(int value);
     static double calculatePercentage(qint64 current, qint64 total);
     
-    // Validation utilities
-    static bool isValidIPAddress(const QString &ip);
-    static bool isValidMacAddress(const QString &mac);
     static bool isValidUUID(const QString &uuid);
-    static bool isValidHexString(const QString &hex);
     
 private:
     Utils() = delete; // Static class, no instantiation

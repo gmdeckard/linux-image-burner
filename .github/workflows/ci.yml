@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.build_type }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake qt6-base-dev libgl1-mesa-dev \
+            parted dosfstools util-linux
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # The suite only exercises the helper's refusal paths, so it is safe to
+      # run on a CI machine: every case is rejected during validation.
+      - name: Run helper tests
+        run: ./tests/run-tests.sh
+
+      - name: Verify the generated polkit policy authorizes only the helper
+        run: |
+          policy=build/org.linuxburner.image-burner.policy
+          test -f "$policy"
+          # A policy that authorizes a shell or a general-purpose disk tool
+          # hands out root; fail the build rather than ship it.
+          if grep -Eq 'exec.path">(/bin/|/usr/bin/)?(ba|z|da|k)?sh<' "$policy"; then
+            echo "::error::polkit policy authorizes a shell"; exit 1
+          fi
+          if grep -q 'exec.path">.*/parted<' "$policy"; then
+            echo "::error::polkit policy authorizes parted directly"; exit 1
+          fi
+          grep -q 'exec.path">.*/burner-helper<' "$policy"
+          # Check the defaults themselves, not the explanatory comment.
+          if grep -E '<allow_(any|inactive|active)>' "$policy" | grep -q '_keep'; then
+            echo "::error::policy caches authorization for a destructive action"; exit 1
+          fi
+          python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('$policy')"
+
+      - name: Check that no source writes an executable script to /tmp
+        run: |
+          if grep -rnE '/tmp/[a-z_]*script|QProcess.*"(ba)?sh"|system\(' src/; then
+            echo "::error::a shell script or shell invocation crept back in"; exit 1
+          fi
+
+  sanitizers:
+    name: Helper under ASan/UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake
+      - name: Build the helper with sanitizers
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -g -O1 \
+              -fsanitize=address,undefined -fno-omit-frame-pointer \
+              -o burner-helper src/helper/burner-helper.cpp
+      - name: Run the refusal suite against it
+        run: HELPER=./burner-helper ./tests/run-tests.sh
+
+  static-analysis:
+    name: Static analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck
+      # The helper is Qt-free, so it gets the strict pass.
+      - name: cppcheck (privileged helper)
+        run: |
+          cppcheck --enable=warning,performance,portability,style \
+                   --inline-suppr --std=c++17 --error-exitcode=1 \
+                   --suppress=missingIncludeSystem \
+                   --suppress=useStlAlgorithm \
+                   src/helper
+
+      # The GUI needs --library=qt for Q_UNUSED and friends, and
+      # unknownMacro suppressed for `signals:`/`slots:`, which cppcheck
+      # cannot parse without moc's definitions.
+      - name: cppcheck (application)
+        run: |
+          cppcheck --enable=warning,performance,portability \
+                   --library=qt --inline-suppr --std=c++17 --error-exitcode=1 \
+                   --suppress=missingIncludeSystem \
+                   --suppress=useStlAlgorithm \
+                   --suppress=unknownMacro \
+                   -I src src/core src/ui src/utils src/main.cpp

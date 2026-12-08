@@ -3,33 +3,46 @@
 ## Root Directory Files
 
 ### Build & Installation Scripts
-- **`build.sh`** - Main build script with Qt6/Qt5 support
-- **`install.sh`** - System installation script
+- **`build.sh`** - Builds both the GUI and the privileged helper (Qt6)
+- **`install.sh`** - Installs through CMake; enforces helper ownership and
+  verifies that the polkit policy authorizes the installed path
 - **`uninstall.sh`** - Complete removal script
-- **`CMakeLists.txt`** - CMake build configuration
+- **`CMakeLists.txt`** - CMake build configuration, warnings and hardening flags
 
 ### Documentation
 - **`README.md`** - Main project documentation
 - **`HELP.md`** - Comprehensive user guide
 - **`STATUS.md`** - Project completion status
-- **`LICENSE`** - GNU GPL v3.0 license
+- **`SECURITY.md`** - Threat model, the privilege boundary, reporting
+- **`CHANGELOG.md`** - Release notes
+- **`LICENSE`** - MIT license
 
 ### Configuration Files
 - **`linux-image-burner.desktop`** - Desktop application entry
-- **`org.linuxburner.image-burner.policy`** - PolicyKit privilege rules
+- **`org.linuxburner.image-burner.policy.in`** - PolicyKit action template.
+  CMake substitutes the installed helper path into it, so the authorized path
+  and the installed path cannot disagree.
 
-### Test Scripts
-- **`demo.sh`** - Feature demonstration script
-- **`test_burn.sh`** - Burning functionality test
-- **`test_uninstall.sh`** - Uninstall script verification
-- **`test.sh`** - General functionality tests
+### Tests & CI
+- **`tests/run-tests.sh`** - Exercises the helper's refusal logic as a normal
+  user; touches no devices
+- **`.github/workflows/ci.yml`** - Build (Release and Debug), tests, helper
+  under ASan/UBSan, cppcheck, and policy/source guard checks
+- **`.github/workflows/codeql.yml`** - CodeQL analysis
 
 ## Source Code Structure
 
+### Privileged Helper (`src/helper/`)
+- **`burner-helper.cpp`** - The only component that runs as root. No Qt, no
+  shell, no temporary files. Validates every argument it is given, then writes,
+  verifies or formats. See [SECURITY.md](SECURITY.md).
+
 ### Core Components (`src/core/`)
 - **`DeviceManager.{h,cpp}`** - USB device detection and management
-- **`ImageHandler.{h,cpp}`** - Image format support and analysis
-- **`Burner.{h,cpp}`** - Main burning engine with dd integration
+- **`ImageHandler.{h,cpp}`** - Image format detection and ISO 9660 parsing
+  (volume descriptors, El Torito, directory records); mounts nothing
+- **`Burner.{h,cpp}`** - Drives the privileged helper through pkexec; fully
+  asynchronous, so no operation blocks the GUI thread
 - **`FileSystemManager.{h,cpp}`** - File system operations
 
 ### User Interface (`src/ui/`)

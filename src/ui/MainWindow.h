@@ -62,6 +62,8 @@ private slots:
     void onDeviceListChanged();
     void onDeviceInserted(const QString &devicePath);
     void onDeviceRemoved(const QString &devicePath);
+    void onVerificationStarted();
+    void onVerificationFinished(bool success, const QString &message);
 
 private:
     void setupUi();
@@ -74,6 +76,8 @@ private:
     void validateInputs();
     void logMessage(const QString &message, const QString &level = "INFO");
     BurnOptions getBurnOptions();
+    bool confirmDestructiveOperation(const QString &action);
+    void setOperationInProgress(bool inProgress);
     
     // UI Components
     QWidget *m_centralWidget;
@@ -102,10 +106,7 @@ private:
     
     // Advanced options
     QGroupBox *m_advancedGroup;
-    QCheckBox *m_quickFormatCheck;
     QCheckBox *m_verifyCheck;
-    QCheckBox *m_createBootableCheck;
-    QCheckBox *m_badBlockCheck;
     QPushButton *m_advancedToggle;
     
     // Progress
@@ -140,9 +141,6 @@ private:
     QString m_selectedDevicePath;
     bool m_isBurning;
     bool m_advancedVisible;
-    
-    // Timer for UI updates
-    QTimer *m_updateTimer;
 };
 
 #endif // MAINWINDOW_H
