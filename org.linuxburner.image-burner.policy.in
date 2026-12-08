@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+
+<!--
+  One action, one program.
+
+  The authorized program is the project's own helper, which validates every
+  argument it is given and refuses to touch a disk that carries a mounted
+  system filesystem or active swap.
+
+  Earlier versions of this file authorized /bin/bash and /usr/sbin/parted.
+  That granted any user who can authenticate an unrestricted root shell, and
+  because the active default cached the authorization, a five minute window of
+  them with no further prompt.
+
+  The cached variant of auth_admin is deliberately not used here: every write
+  to a device asks again. Overwriting a disk is not an action to let through
+  on a credential the user granted for something else minutes ago.
+-->
+<policyconfig>
+  <vendor>Linux Image Burner</vendor>
+  <vendor_url>https://github.com/gmdeckard/linux-image-burner</vendor_url>
+
+  <action id="org.linuxburner.image-burner.run-helper">
+    <description>Write or format a storage device</description>
+    <message>Authentication is required to write to a storage device</message>
+    <icon_name>drive-removable-media</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@HELPER_PATH@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

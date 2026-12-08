@@ -26,6 +26,8 @@
 #include <QRegularExpression>
 #include <QTextCursor>
 #include <QIcon>
+#include <QInputDialog>
+#include <QFileInfo>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -36,9 +38,8 @@ MainWindow::MainWindow(QWidget *parent)
     , m_deviceManager(new DeviceManager(this))
     , m_imageHandler(new ImageHandler(this))
     , m_burner(new Burner(this))
-    , m_updateTimer(new QTimer(this))
 {
-    setWindowTitle("Linux Image Burner v1.0");
+    setWindowTitle("Linux Image Burner");
     setWindowIcon(QIcon(":/icons/app-icon.png"));
     resize(800, 600);
     
@@ -51,12 +52,21 @@ MainWindow::MainWindow(QWidget *parent)
     m_deviceManager->startMonitoring();
     updateDeviceList();
     
-    // Setup update timer
-    m_updateTimer->setInterval(1000);
-    connect(m_updateTimer, &QTimer::timeout, this, &MainWindow::validateInputs);
-    m_updateTimer->start();
-    
     logMessage("Application started", "INFO");
+    
+    // Tell the user now, not when they press Start, if the privileged helper
+    // is missing.
+    if (Burner::helperPath().isEmpty()) {
+        logMessage("Privileged helper not found - burning is unavailable until "
+                   "the application is installed (sudo ./install.sh)", "ERROR");
+        QMessageBox::warning(this, "Helper Not Installed",
+                             "The privileged helper that performs the actual writing "
+                             "was not found.\n\nRun \"sudo ./install.sh\" to install it. "
+                             "Device detection works, but burning and formatting will "
+                             "not.");
+    } else if (!Validation::hasRequiredPermissions()) {
+        logMessage("pkexec not found - install the polkit package", "ERROR");
+    }
 }
 
 MainWindow::~MainWindow()
@@ -80,6 +90,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         }
         
         m_burner->cancel();
+        logMessage("Cancelled on exit - the device is in an incomplete state", "ERROR");
     }
     
     event->accept();
@@ -130,8 +141,9 @@ void MainWindow::setupUi()
     m_deviceInfoLabel->setWordWrap(true);
     deviceLayout->addWidget(m_deviceInfoLabel, 1, 0, 1, 4);
     
-    // File system options group
-    m_fileSystemGroup = new QGroupBox("File System Options");
+    // File system options group. These apply to "Format Device"; writing an
+    // image is a byte-for-byte copy and takes its layout from the image.
+    m_fileSystemGroup = new QGroupBox("File System Options (used by Format Device)");
     QGridLayout *fsLayout = new QGridLayout(m_fileSystemGroup);
     
     fsLayout->addWidget(new QLabel("File System:"), 0, 0);
@@ -158,19 +170,12 @@ void MainWindow::setupUi()
     m_advancedGroup->setVisible(false);
     QVBoxLayout *advancedLayout = new QVBoxLayout(m_advancedGroup);
     
-    m_quickFormatCheck = new QCheckBox("Quick Format");
-    m_quickFormatCheck->setChecked(true);
-    advancedLayout->addWidget(m_quickFormatCheck);
-    
-    m_verifyCheck = new QCheckBox("Verify after burning");
+    // Only options that are actually implemented are offered. "Quick format",
+    // "Create bootable USB" and "Check for bad blocks" used to be here but
+    // were never read by any code path.
+    m_verifyCheck = new QCheckBox("Verify after burning (reads the device back "
+                                  "and compares it to the image)");
     advancedLayout->addWidget(m_verifyCheck);
-    
-    m_createBootableCheck = new QCheckBox("Create bootable USB");
-    m_createBootableCheck->setChecked(true);
-    advancedLayout->addWidget(m_createBootableCheck);
-    
-    m_badBlockCheck = new QCheckBox("Check for bad blocks");
-    advancedLayout->addWidget(m_badBlockCheck);
     
     // Progress group
     m_progressGroup = new QGroupBox("Progress");
@@ -278,10 +283,11 @@ void MainWindow::setupStatusBar()
     m_statusBarLabel = new QLabel("Ready");
     statusBar()->addWidget(m_statusBarLabel);
     
-    // Add system info
-    QString sysInfo = QString("Linux | %1 | Root: %2")
-                     .arg(Utils::getSystemArchitecture())
-                     .arg(Utils::isRunningAsRoot() ? "Yes" : "No");
+    // The application never runs as root; it asks polkit for authorization
+    // per operation. Report whether that path is available instead.
+    const QString sysInfo = QString("Linux | %1 | Helper: %2")
+                                .arg(Utils::getSystemArchitecture())
+                                .arg(Burner::helperPath().isEmpty() ? "not installed" : "ready");
     statusBar()->addPermanentWidget(new QLabel(sysInfo));
 }
 
@@ -323,17 +329,17 @@ void MainWindow::setupConnections()
     connect(m_burner, &Burner::statusChanged, this, &MainWindow::onStatusChanged);
     connect(m_burner, &Burner::timeRemainingChanged, this, &MainWindow::onTimeRemainingChanged);
     connect(m_burner, &Burner::error, this, &MainWindow::onBurnerError);
+    connect(m_burner, &Burner::verificationStarted, this, &MainWindow::onVerificationStarted);
+    connect(m_burner, &Burner::verificationFinished, this,
+            &MainWindow::onVerificationFinished);
 }
 
 void MainWindow::selectImage()
 {
     QStringList filters;
-    filters << "All Supported Images (*.iso *.img *.dmg *.vhd *.vhdx *.vmdk)"
+    filters << "Disk Images (*.iso *.img *.raw)"
             << "ISO Images (*.iso)"
-            << "IMG Images (*.img)"
-            << "DMG Images (*.dmg)"  
-            << "VHD Images (*.vhd *.vhdx)"
-            << "VMDK Images (*.vmdk)"
+            << "Raw Images (*.img *.raw)"
             << "All Files (*)";
     
     QString fileName = QFileDialog::getOpenFileName(
@@ -469,22 +475,27 @@ void MainWindow::updateImageInfo()
 
 void MainWindow::validateInputs()
 {
-    bool canStart = !m_selectedImagePath.isEmpty() && 
-                   !m_selectedDevicePath.isEmpty() &&
-                   !m_isBurning;
+    const bool helperAvailable = !Burner::helperPath().isEmpty();
+    const bool haveTarget = !m_selectedDevicePath.isEmpty();
+    const bool canStart = !m_selectedImagePath.isEmpty() && haveTarget && !m_isBurning &&
+                          helperAvailable;
     
     m_startButton->setEnabled(canStart);
-    m_formatButton->setEnabled(!m_selectedDevicePath.isEmpty() && !m_isBurning);
-    m_deviceInfoButton->setEnabled(!m_selectedDevicePath.isEmpty());
+    m_formatButton->setEnabled(haveTarget && !m_isBurning && helperAvailable);
+    m_deviceInfoButton->setEnabled(haveTarget);
     
-    // Show warnings if needed
-    if (!m_selectedDevicePath.isEmpty()) {
-        QStringList warnings = Validation::getWarnings(m_selectedDevicePath);
-        if (!warnings.isEmpty()) {
-            m_statusBarLabel->setText("Warning: " + warnings.join("; "));
-        } else if (canStart) {
-            m_statusBarLabel->setText("Ready to burn");
-        }
+    if (!haveTarget) {
+        m_statusBarLabel->setText(helperAvailable ? "Ready" : "Privileged helper not installed");
+        return;
+    }
+    
+    const QStringList warnings = Validation::getWarnings(m_selectedDevicePath);
+    if (!warnings.isEmpty()) {
+        m_statusBarLabel->setText("Warning: " + warnings.join("; "));
+    } else if (canStart) {
+        m_statusBarLabel->setText("Ready to burn");
+    } else {
+        m_statusBarLabel->setText("Ready");
     }
 }
 
@@ -497,28 +508,84 @@ void MainWindow::startBurn()
                                                              m_selectedDevicePath,
                                                              m_fileSystemCombo->currentText(),
                                                              m_volumeLabelEdit->text());
+        if (errors.isEmpty()) {
+            errors << "The selected image and device combination was rejected by "
+                      "the safety checks.";
+        }
         
         QMessageBox::warning(this, "Validation Error", 
                            "Cannot start burn operation:\n\n" + errors.join("\n"));
+        logMessage("Burn refused: " + errors.join("; "), "ERROR");
         return;
     }
     
-    // Show confirmation dialog
-    QMessageBox::StandardButton reply = QMessageBox::warning(
-        this, "Confirm Burn Operation",
-        QString("This will completely erase all data on %1.\n\n"
-                "Are you sure you want to continue?")
-                .arg(m_selectedDevicePath),
-        QMessageBox::Yes | QMessageBox::No);
-    
-    if (reply != QMessageBox::Yes) {
+    if (!confirmDestructiveOperation("write the image to")) {
         return;
     }
     
-    BurnOptions options = getBurnOptions();
-    m_burner->burnImage(options);
+    m_burner->burnImage(getBurnOptions());
     
-    logMessage("Started burn operation", "INFO");
+    logMessage(QString("Started burn: %1 -> %2")
+                   .arg(m_selectedImagePath, m_selectedDevicePath), "INFO");
+}
+
+// Spell out exactly what is about to be destroyed, and for a device that is
+// not removable require the device name to be typed. Nothing in a GUI should
+// make erasing an internal disk a single misread click.
+bool MainWindow::confirmDestructiveOperation(const QString &action)
+{
+    const DeviceInfo info = m_deviceManager->getDeviceInfo(m_selectedDevicePath);
+    const QStringList warnings = Validation::getWarnings(m_selectedDevicePath);
+    
+    QString details = QString("Device:  %1\n"
+                              "Model:   %2\n"
+                              "Size:    %3\n"
+                              "Type:    %4")
+                          .arg(info.path)
+                          .arg(info.model.isEmpty() ? "Unknown" : info.model)
+                          .arg(info.sizeString)
+                          .arg(info.isRemovable ? "Removable" : "NOT removable");
+    if (info.isMounted) {
+        details += QString("\nMounted: %1").arg(info.mountPoints.join(", "));
+    }
+    if (!warnings.isEmpty()) {
+        details += "\n\n" + warnings.join("\n");
+    }
+    
+    const QString question =
+        QString("You are about to %1 this device.\nEverything currently on it will be "
+                "destroyed and cannot be recovered.\n\n%2")
+            .arg(action, details);
+    
+    if (!info.isRemovable) {
+        bool ok = false;
+        const QString expected = QFileInfo(m_selectedDevicePath).fileName();
+        const QString typed = QInputDialog::getText(
+            this, "Confirm Operation on a Non-Removable Disk",
+            question + QString("\n\nThis disk is not removable. Type \"%1\" to confirm:")
+                           .arg(expected),
+            QLineEdit::Normal, QString(), &ok);
+        if (!ok || typed.trimmed() != expected) {
+            logMessage("Operation cancelled at confirmation prompt", "INFO");
+            return false;
+        }
+        return true;
+    }
+    
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle("Confirm Operation");
+    box.setText(question);
+    QPushButton *proceed = box.addButton("Erase and Continue", QMessageBox::DestructiveRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    
+    if (box.clickedButton() != proceed) {
+        logMessage("Operation cancelled at confirmation prompt", "INFO");
+        return false;
+    }
+    return true;
 }
 
 void MainWindow::cancelBurn()
@@ -533,28 +600,37 @@ void MainWindow::formatDevice()
         return;
     }
     
-    QMessageBox::StandardButton reply = QMessageBox::warning(
-        this, "Confirm Format",
-        QString("This will format %1 and erase all data.\n\n"
-                "Are you sure you want to continue?")
-                .arg(m_selectedDevicePath),
-        QMessageBox::Yes | QMessageBox::No);
-    
-    if (reply != QMessageBox::Yes) {
+    const QString deviceError = Validation::getDeviceValidationError(m_selectedDevicePath);
+    if (!deviceError.isEmpty()) {
+        QMessageBox::warning(this, "Validation Error",
+                             "Cannot format this device:\n\n" + deviceError);
+        logMessage("Format refused: " + deviceError, "ERROR");
         return;
     }
     
-    QString fsType = m_fileSystemCombo->currentText();
-    QString label = m_volumeLabelEdit->text();
+    const QString fsType = m_fileSystemCombo->currentText();
+    const QString label = m_volumeLabelEdit->text();
+    
+    if (!Validation::isValidVolumeLabel(fsType, label)) {
+        QMessageBox::warning(this, "Validation Error",
+                             "That volume label is not valid for " + fsType + ".");
+        return;
+    }
+    
+    if (!confirmDestructiveOperation("format")) {
+        return;
+    }
     
     FileSystem fs = FileSystem::FAT32;
     if (fsType == "NTFS") fs = FileSystem::NTFS;
     else if (fsType == "exFAT") fs = FileSystem::exFAT;
     else if (fsType == "ext4") fs = FileSystem::ext4;
     
-    m_burner->formatDevice(m_selectedDevicePath, fs, label);
+    const BurnOptions options = getBurnOptions();
+    m_burner->formatDevice(m_selectedDevicePath, fs, label, options.partitionScheme,
+                           options.clusterSize);
     
-    logMessage("Started format operation", "INFO");
+    logMessage("Started format operation on " + m_selectedDevicePath, "INFO");
 }
 
 void MainWindow::showDeviceInfo()
@@ -572,8 +648,7 @@ void MainWindow::showDeviceInfo()
             "File System: %6\n"
             "UUID: %7\n"
             "Removable: %8\n"
-            "USB Device: %9\n"
-            "MMC Device: %10\n"
+            "Transport: %9%10\n"
             "Mounted: %11"
         ).arg(info.path)
          .arg(info.model.isEmpty() ? "Unknown" : info.model)
@@ -583,8 +658,8 @@ void MainWindow::showDeviceInfo()
          .arg(info.fileSystem.isEmpty() ? "Unknown" : info.fileSystem)
          .arg(info.uuid.isEmpty() ? "None" : info.uuid)
          .arg(info.isRemovable ? "Yes" : "No")
-         .arg(info.isUSB ? "Yes" : "No")
-         .arg(info.isMMC ? "Yes" : "No")
+         .arg(info.isUSB ? "USB" : (info.isMMC ? "MMC/SD" : "Internal/other"))
+         .arg(Validation::isSystemDisk(info.path) ? "  (SYSTEM DISK - cannot be written)" : "")
          .arg(info.isMounted ? "Yes (" + info.mountPoints.join(", ") + ")" : "No");
         
         QMessageBox::information(this, "Device Information", detailedInfo);
@@ -594,15 +669,14 @@ void MainWindow::showDeviceInfo()
 void MainWindow::showAbout()
 {
     QString aboutText = QString(
-        "<h3>Linux Image Burner v1.0</h3>"
+        "<h3>Linux Image Burner v1.1</h3>"
         "<p>A full-featured USB/DVD image burning tool for Linux</p>"
         "<p><b>Features:</b></p>"
         "<ul>"
-        "<li>Support for ISO, IMG, DMG, VHD, VMDK formats</li>"
-        "<li>Multiple file systems: FAT32, NTFS, exFAT, ext4</li>"
-        "<li>Bootable USB creation</li>"
-        "<li>Device verification</li>"
-        "<li>Progress monitoring</li>"
+        "<li>Writes ISO and raw disk images</li>"
+        "<li>Formats devices as FAT32, NTFS, exFAT or ext4</li>"
+        "<li>Byte-for-byte verification after writing</li>"
+        "<li>Runs unprivileged; asks polkit for authorization per operation</li>"
         "</ul>"
         "<p><b>System Information:</b></p>"
         "<p>Architecture: %1<br>"
@@ -632,14 +706,19 @@ void MainWindow::toggleAdvancedOptions()
 }
 
 // Burner event handlers
+void MainWindow::setOperationInProgress(bool inProgress)
+{
+    m_isBurning = inProgress;
+    m_cancelButton->setEnabled(inProgress);
+    m_selectImageButton->setEnabled(!inProgress);
+    m_refreshButton->setEnabled(!inProgress);
+    m_fileSystemGroup->setEnabled(!inProgress);
+    validateInputs();
+}
+
 void MainWindow::onBurnStarted()
 {
-    m_isBurning = true;
-    m_startButton->setEnabled(false);
-    m_cancelButton->setEnabled(true);
-    m_formatButton->setEnabled(false);
-    m_selectImageButton->setEnabled(false);
-    m_refreshButton->setEnabled(false);
+    setOperationInProgress(true);
     
     m_progressBar->setValue(0);
     m_statusLabel->setText("Starting burn...");
@@ -651,27 +730,54 @@ void MainWindow::onBurnStarted()
 
 void MainWindow::onBurnFinished(bool success, const QString &message)
 {
-    m_isBurning = false;
-    m_startButton->setEnabled(true);
-    m_cancelButton->setEnabled(false);
-    m_formatButton->setEnabled(true);
-    m_selectImageButton->setEnabled(true);
-    m_refreshButton->setEnabled(true);
+    setOperationInProgress(false);
+    m_speedLabel->clear();
+    m_timeLabel->clear();
     
     if (success) {
         m_progressBar->setValue(100);
-        m_statusLabel->setText("Burn completed successfully");
-        QMessageBox::information(this, "Burn Complete", 
-                               "The image has been successfully burned to the device.");
-        logMessage("Burn completed successfully", "SUCCESS");
+        m_statusLabel->setText(message);
+        QMessageBox::information(this, "Finished", message);
+        logMessage(message, "SUCCESS");
     } else {
-        m_statusLabel->setText("Burn failed");
-        QMessageBox::critical(this, "Burn Failed", 
-                            "The burn operation failed:\n\n" + message);
-        logMessage("Burn failed: " + message, "ERROR");
+        m_statusLabel->setText("Failed");
+        QMessageBox::critical(this, "Operation Failed",
+                            "The operation did not complete:\n\n" + message);
+        logMessage("Failed: " + message, "ERROR");
     }
     
-    validateInputs();
+    refreshDevices();
+}
+
+void MainWindow::onVerificationStarted()
+{
+    setOperationInProgress(true);
+    m_progressBar->setValue(0);
+    m_statusLabel->setText("Verifying...");
+    logMessage("Verification started", "INFO");
+}
+
+void MainWindow::onVerificationFinished(bool success, const QString &message)
+{
+    setOperationInProgress(false);
+    m_speedLabel->clear();
+    m_timeLabel->clear();
+    
+    if (success) {
+        m_progressBar->setValue(100);
+        m_statusLabel->setText("Verified");
+        QMessageBox::information(this, "Verification Successful",
+                                 "The device matches the image byte for byte.");
+        logMessage("Verification successful", "SUCCESS");
+    } else {
+        m_statusLabel->setText("Verification failed");
+        QMessageBox::critical(this, "Verification Failed",
+                              "The device does not match the image:\n\n" + message +
+                                  "\n\nDo not rely on this device; write it again.");
+        logMessage("Verification failed: " + message, "ERROR");
+    }
+    
+    refreshDevices();
 }
 
 void MainWindow::onProgressChanged(int percentage)
@@ -742,7 +848,6 @@ BurnOptions MainWindow::getBurnOptions()
     
     options.imagePath = m_selectedImagePath;
     options.devicePath = m_selectedDevicePath;
-    options.mode = BurnMode::DDMode; // Default mode
     
     // Parse partition scheme
     QString partitionScheme = m_partitionSchemeCombo->currentText();
@@ -757,19 +862,26 @@ BurnOptions MainWindow::getBurnOptions()
     else options.fileSystem = FileSystem::FAT32;
     
     options.volumeLabel = m_volumeLabelEdit->text();
-    options.quickFormat = m_quickFormatCheck->isChecked();
     options.verifyAfterBurn = m_verifyCheck->isChecked();
-    options.createBootableUSB = m_createBootableCheck->isChecked();
-    options.badBlockCheck = m_badBlockCheck->isChecked();
     
-    // Parse cluster size
-    QString clusterSizeText = m_clusterSizeCombo->currentText();
-    QRegularExpression re("(\\d+)");
-    QRegularExpressionMatch match = re.match(clusterSizeText);
+    // Cluster sizes are offered as "4 KB", "32 KB" and so on; convert to the
+    // byte count the helper expects. (The old code passed the leading number
+    // through unchanged, so "32 KB" became 32 bytes.)
+    options.clusterSize = 0;
+    static const QRegularExpression clusterRe(
+        QStringLiteral("(\\d+)\\s*(B|KB|KiB|MB|MiB)?"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch match = clusterRe.match(m_clusterSizeCombo->currentText());
     if (match.hasMatch()) {
-        options.clusterSize = match.captured(1).toInt();
-    } else {
-        options.clusterSize = 4096; // Default 4KB
+        qint64 value = match.captured(1).toLongLong();
+        const QString unit = match.captured(2).toUpper();
+        if (unit.startsWith(QStringLiteral("K"))) {
+            value *= 1024;
+        } else if (unit.startsWith(QStringLiteral("M"))) {
+            value *= 1024 * 1024;
+        }
+        if (value >= 512 && value <= 32LL * 1024 * 1024) {
+            options.clusterSize = static_cast<int>(value);
+        }
     }
     
     return options;

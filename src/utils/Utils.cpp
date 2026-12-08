@@ -165,38 +165,6 @@ QString Utils::capitalizeFirst(const QString &text)
     return text.at(0).toUpper() + text.mid(1);
 }
 
-QStringList Utils::splitCommandLine(const QString &command)
-{
-    QStringList args;
-    QString current;
-    bool inQuotes = false;
-    bool escape = false;
-    
-    for (const QChar &c : command) {
-        if (escape) {
-            current += c;
-            escape = false;
-        } else if (c == '\\') {
-            escape = true;
-        } else if (c == '"') {
-            inQuotes = !inQuotes;
-        } else if (c == ' ' && !inQuotes) {
-            if (!current.isEmpty()) {
-                args << current;
-                current.clear();
-            }
-        } else {
-            current += c;
-        }
-    }
-    
-    if (!current.isEmpty()) {
-        args << current;
-    }
-    
-    return args;
-}
-
 QString Utils::joinWithCommas(const QStringList &list)
 {
     if (list.isEmpty()) {
@@ -303,21 +271,8 @@ qint64 Utils::getFileSize(const QString &filePath)
     return QFileInfo(filePath).size();
 }
 
-QString Utils::getFileMD5(const QString &filePath)
-{
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return QString();
-    }
-    
-    QCryptographicHash hash(QCryptographicHash::Md5);
-    if (hash.addData(&file)) {
-        return hash.result().toHex();
-    }
-    
-    return QString();
-}
-
+// Streams the file rather than loading it, but still runs to completion on
+// the calling thread: do not call this from the GUI thread for a large image.
 QString Utils::getFileSHA256(const QString &filePath)
 {
     QFile file(filePath);
@@ -446,26 +401,8 @@ double Utils::calculatePercentage(qint64 current, qint64 total)
     return (double(current) / double(total)) * 100.0;
 }
 
-bool Utils::isValidIPAddress(const QString &ip)
-{
-    QRegularExpression ipv4Regex("^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$");
-    return ipv4Regex.match(ip).hasMatch();
-}
-
-bool Utils::isValidMacAddress(const QString &mac)
-{
-    QRegularExpression macRegex("^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$");
-    return macRegex.match(mac).hasMatch();
-}
-
 bool Utils::isValidUUID(const QString &uuid)
 {
     QRegularExpression uuidRegex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     return uuidRegex.match(uuid).hasMatch();
-}
-
-bool Utils::isValidHexString(const QString &hex)
-{
-    QRegularExpression hexRegex("^[0-9a-fA-F]+$");
-    return hexRegex.match(hex).hasMatch();
 }

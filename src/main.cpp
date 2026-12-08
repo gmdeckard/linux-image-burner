@@ -11,12 +11,25 @@ int main(int argc, char *argv[])
     
     // Set application properties
     app.setApplicationName("linux-image-burner");
-    app.setApplicationVersion("1.0.0");
+    app.setApplicationVersion("1.1.0");
     app.setOrganizationName("Open Source");
     app.setApplicationDisplayName("Linux Image Burner");
     
-    // Note: We'll use pkexec/polkit for privilege escalation only when needed
-    // No need to run the entire application as root
+    app.setDesktopFileName(QStringLiteral("linux-image-burner"));
+
+    // Privileged work is delegated to burner-helper through pkexec, so the GUI
+    // itself should never be root. Running a Qt application as root through
+    // sudo also means it writes its configuration into the invoking user's
+    // home directory as root, and exposes the whole widget stack to anything
+    // it parses. Warn, and keep the safety checks in place either way.
+    if (::geteuid() == 0) {
+        QMessageBox::warning(nullptr, QStringLiteral("Running as root"),
+                             QStringLiteral(
+                                 "This application does not need to be run as root and "
+                                 "should not be.\n\nStart it as your normal user: it asks "
+                                 "for authorization only when it needs to write to a "
+                                 "device."));
+    }
     
     // Set a modern style
     app.setStyle(QStyleFactory::create("Fusion"));

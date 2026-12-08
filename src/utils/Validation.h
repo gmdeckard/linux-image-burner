@@ -18,6 +18,7 @@ public:
     static bool isDeviceWritable(const QString &devicePath);
     static bool isDeviceRemovable(const QString &devicePath);
     static bool isDeviceSafeToWrite(const QString &devicePath);
+    static bool isWholeDisk(const QString &devicePath);
     static QString getDeviceValidationError(const QString &devicePath);
     
     // File system validation
