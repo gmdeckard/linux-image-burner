@@ -313,7 +313,7 @@ void collectBaseDisks(const std::string &kernelName, std::set<std::string> &out,
     const std::string slavesDir = sysPath + "/slaves";
     bool descended = false;
     if (DIR *dir = ::opendir(slavesDir.c_str())) {
-        while (struct dirent *entry = ::readdir(dir)) {
+        while (const struct dirent *entry = ::readdir(dir)) {
             const std::string child = entry->d_name;
             if (child == "." || child == "..") {
                 continue;
@@ -985,6 +985,7 @@ void usage()
 
 } // namespace
 
+// cppcheck-suppress constParameter ; main's signature is fixed by the standard
 int main(int argc, char *argv[])
 {
     // If the parent (pkexec) is killed -- the user pressing Cancel -- do not
