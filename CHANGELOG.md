@@ -59,6 +59,12 @@
   `/dev/sdb`.
 - Device sizes come from `lsblk -b` rather than being parsed back out of a
   rounded string such as `"14.9G"`.
+- `DeviceInfo`'s members had no initializers, so `getDeviceInfo()`'s fallback
+  path returned indeterminate values for `size`, `isRemovable`, `isMounted`,
+  `isUSB` and `isMMC` when `lsblk` failed. The UI reads `isRemovable` to decide
+  whether erasing a device needs typed confirmation. The struct now has
+  defaults and the fallback reads sysfs instead of returning a half-filled
+  value. (Found by cppcheck in CI.) `FileSystemInfo` had the same problem.
 - Read-only devices are excluded from the device list.
 - The device list refreshes when the set of devices changes, not only when its
   size changes.

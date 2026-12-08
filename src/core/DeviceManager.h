@@ -8,19 +8,24 @@
 #include <QFileSystemWatcher>
 
 struct DeviceInfo {
-    QString path;           // /dev/sdX
-    QString name;           // Human readable name
-    QString model;          // Device model
-    QString vendor;         // Device vendor
-    qint64 size;           // Size in bytes
-    QString sizeString;     // Human readable size
-    bool isRemovable;       // Is removable device
-    bool isMounted;         // Is currently mounted
-    QStringList mountPoints; // Mount points if mounted
-    QString fileSystem;     // Current filesystem type
-    QString uuid;           // Device UUID
-    bool isUSB;            // Is USB device
-    bool isMMC;            // Is MMC/SD card
+    QString path;                  // /dev/sdX
+    QString name;                  // kernel name
+    QString model;                 // device model
+    QString vendor;                // device vendor
+    qint64 size = 0;               // size in bytes
+    QString sizeString;            // human readable size
+    bool isRemovable = false;      // reported removable by the kernel
+    bool isMounted = false;        // currently mounted
+    QStringList mountPoints;       // mount points if mounted
+    QString fileSystem;            // current filesystem type
+    QString uuid;                  // device UUID
+    bool isUSB = false;            // attached over USB
+    bool isMMC = false;            // MMC/SD card
+
+    // These defaults matter: getDeviceInfo() has a fallback path that fills in
+    // only the path and name when lsblk fails, and the UI reads isRemovable to
+    // decide whether erasing this device needs typed confirmation. An
+    // indeterminate value there is the difference between a prompt and none.
 };
 
 class DeviceManager : public QObject

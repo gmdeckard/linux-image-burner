@@ -9,13 +9,13 @@ struct FileSystemInfo {
     QString name;
     QString displayName;
     QStringList supportedSizes;
-    int minClusterSize;
-    int maxClusterSize;
-    int defaultClusterSize;
-    qint64 maxVolumeSize;
-    bool supportsCompression;
-    bool supportsEncryption;
-    bool isBootable;
+    int minClusterSize = 0;
+    int maxClusterSize = 0;
+    int defaultClusterSize = 0;
+    qint64 maxVolumeSize = 0;
+    bool supportsCompression = false;
+    bool supportsEncryption = false;
+    bool isBootable = false;
 };
 
 class FileSystemManager : public QObject

@@ -126,12 +126,10 @@ DeviceInfo DeviceManager::getDeviceInfo(const QString &devicePath)
         }
     }
     
-    // Fallback: create basic info if lsblk fails
-    DeviceInfo info;
-    info.path = devicePath;
-    QString deviceName = QFileInfo(devicePath).fileName();
-    info.name = deviceName;
-    return info;
+    // Fallback when lsblk is unavailable or fails: read what sysfs can tell
+    // us directly. Returning a half-filled struct would leave the UI deciding
+    // how dangerous this device is from default values.
+    return parseDeviceInfo(devicePath);
 }
 
 bool DeviceManager::unmountDevice(const QString &devicePath)
